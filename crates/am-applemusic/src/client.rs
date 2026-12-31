@@ -507,10 +507,17 @@ impl AppleClient {
         let mut path = "/v1/me/library/playlists".to_string();
         let mut playlists = Vec::new();
         let mut seen = HashSet::new();
+        // A page can repeat a playlist an earlier page already gave (#85);
+        // the account has it once, so it is kept once.
+        let mut listed = HashSet::new();
         while seen.insert(path.clone()) {
             let list: crate::model::ResourceList<PlaylistResource> =
                 self.request(Method::GET, &path, &query, true, None).await?;
-            playlists.extend(list.data);
+            playlists.extend(
+                list.data
+                    .into_iter()
+                    .filter(|playlist| listed.insert(playlist.id.clone())),
+            );
             let Some(next) = list.next else { break };
             path = next;
         }
@@ -1230,6 +1237,63 @@ mod tests {
         assert!(requests[0].starts_with("GET /v1/me/library/playlists/p.1?"));
         assert!(requests[1]
             .starts_with("GET /v1/me/library/playlists/p.1/tracks?offset=1&include=catalog "));
+    }
+
+    /// #85: a later page repeating a playlist must not list it twice.
+    #[tokio::test]
+    async fn library_playlists_are_listed_once() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test server");
+        let address = listener.local_addr().expect("server address");
+        let bodies = vec![
+            r#"{"data": [
+                {"id": "p.1", "attributes": {"name": "One"}},
+                {"id": "p.2", "attributes": {"name": "Two"}}
+            ], "next": "/v1/me/library/playlists?offset=2"}"#
+                .to_string(),
+            r#"{"data": [
+                {"id": "p.2", "attributes": {"name": "Two"}},
+                {"id": "p.3", "attributes": {"name": "Three"}}
+            ]}"#
+            .to_string(),
+        ];
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for body in bodies {
+                let (mut socket, _) = listener.accept().await.expect("connection");
+                let mut buffer = [0u8; 4096];
+                let read = socket.read(&mut buffer).await.expect("request");
+                let request = String::from_utf8_lossy(&buffer[..read]);
+                requests.push(request.lines().next().unwrap_or_default().to_string());
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket
+                    .write_all(response.as_bytes())
+                    .await
+                    .expect("response");
+            }
+            requests
+        });
+
+        let client = AppleClient::new(ClientConfig {
+            host: format!("http://{address}"),
+            timeout: Duration::from_secs(2),
+            ..ClientConfig::default()
+        })
+        .expect("client");
+        client.set_credentials(Credentials::new("developer"));
+        client.set_user_token("user");
+        let playlists = client.library_playlists(100).await.expect("playlists");
+        let ids: Vec<&str> = playlists.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["p.1", "p.2", "p.3"]);
+
+        let requests = server.await.expect("server task");
+        assert!(requests[1].starts_with("GET /v1/me/library/playlists?offset=2&"));
     }
 
     #[tokio::test]

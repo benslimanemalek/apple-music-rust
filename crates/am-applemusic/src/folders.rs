@@ -1,6 +1,6 @@
 //! The folders the account keeps its playlists in.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use am_core::PlaylistFolder;
 use reqwest::Method;
@@ -27,12 +27,38 @@ struct ChildAttributes {
     name: String,
 }
 
+/// A playlist lives in one folder, the deepest one that lists it. Apple can
+/// list it again in the folders above that one, and a page of children can
+/// repeat one it already gave; either way it must be shown once, in its own
+/// folder, or the same playlist turns up all over the library (#85).
+fn keep_each_playlist_in_its_deepest_folder(folders: &mut [PlaylistFolder], depths: &[usize]) {
+    let mut home: HashMap<String, usize> = HashMap::new();
+    for (index, folder) in folders.iter().enumerate() {
+        for id in &folder.playlists {
+            let deeper = home
+                .get(id.as_str())
+                .is_none_or(|&kept| depths[index] > depths[kept]);
+            if deeper {
+                home.insert(id.clone(), index);
+            }
+        }
+    }
+    for (index, folder) in folders.iter_mut().enumerate() {
+        let mut seen = HashSet::new();
+        folder
+            .playlists
+            .retain(|id| home.get(id.as_str()) == Some(&index) && seen.insert(id.clone()));
+    }
+}
+
 impl AppleClient {
     /// Every playlist folder of the signed-in account, a folder always before
     /// the ones inside it. Playlists at the top are not listed: they are the
     /// ones no folder has.
     pub async fn library_playlist_folders(&self) -> Result<Vec<PlaylistFolder>> {
         let mut folders: Vec<PlaylistFolder> = Vec::new();
+        // How deep each folder sits, by its place in `folders`.
+        let mut depths: Vec<usize> = Vec::new();
         let mut seen = HashSet::from([ROOT.to_string()]);
         // The folders still to open, by their place in `folders`; `None` is the root.
         let mut queue: VecDeque<Option<usize>> = VecDeque::from([None]);
@@ -45,6 +71,7 @@ impl AppleClient {
                 if child.kind == "library-playlist-folders" {
                     if seen.insert(child.id.clone()) {
                         queue.push_back(Some(folders.len()));
+                        depths.push(index.map_or(0, |index| depths[index] + 1));
                         folders.push(PlaylistFolder {
                             id: child.id,
                             name: child.attributes.name,
@@ -57,6 +84,7 @@ impl AppleClient {
                 }
             }
         }
+        keep_each_playlist_in_its_deepest_folder(&mut folders, &depths);
         Ok(folders)
     }
 
@@ -157,5 +185,45 @@ mod tests {
         assert!(requests[0]
             .starts_with("GET /v1/me/library/playlist-folders/p.playlistsroot/children?"));
         assert!(requests[3].starts_with("GET /v1/me/library/playlist-folders/p.old/children?"));
+    }
+
+    /// #85: a playlist in Decades/2000 was also listed by Decades, and the
+    /// next page of Decades repeated it, so it showed up again and again.
+    #[tokio::test]
+    async fn a_playlist_is_kept_only_in_its_own_folder() {
+        let root = r#"{"data": [
+            {"id": "p.decades", "type": "library-playlist-folders",
+             "attributes": {"name": "Decades"}}
+        ]}"#;
+        let decades = r#"{"data": [
+            {"id": "p.2000", "type": "library-playlist-folders",
+             "attributes": {"name": "2000"}},
+            {"id": "p.a", "type": "library-playlists"},
+            {"id": "p.b", "type": "library-playlists"}
+        ], "next": "/v1/me/library/playlist-folders/p.decades/children?offset=3"}"#;
+        let repeated = r#"{"data": [
+            {"id": "p.a", "type": "library-playlists"},
+            {"id": "p.b", "type": "library-playlists"}
+        ]}"#;
+        let two_thousands = r#"{"data": [
+            {"id": "p.a", "type": "library-playlists"},
+            {"id": "p.c", "type": "library-playlists"}
+        ]}"#;
+        let (client, _handle) = server(vec![
+            ("200 OK", root.to_string()),
+            ("200 OK", decades.to_string()),
+            ("200 OK", repeated.to_string()),
+            ("200 OK", two_thousands.to_string()),
+        ])
+        .await;
+
+        let folders = client.library_playlist_folders().await.expect("folders");
+
+        assert_eq!(folders.len(), 2);
+        assert_eq!(folders[0].name, "Decades");
+        assert_eq!(folders[0].playlists, ["p.b"]);
+        assert_eq!(folders[1].name, "2000");
+        assert_eq!(folders[1].parent.as_deref(), Some("p.decades"));
+        assert_eq!(folders[1].playlists, ["p.a", "p.c"]);
     }
 }
