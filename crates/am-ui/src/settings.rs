@@ -1,6 +1,8 @@
 //! What the Settings and Account pages ask for: folders, room on the disk,
 //! listening counts.
 
+pub(crate) mod calendar;
+
 use crate::lang::{fill, tr};
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -28,7 +30,45 @@ pub struct Storage {
 pub struct Listening {
     pub plays: i64,
     pub songs: usize,
+    pub listened_ms: u64,
+    pub finished: i64,
+    pub skipped: i64,
     pub most_played: Vec<(Track, i64)>,
+}
+
+/// The Account page reads these together so the dates agree across midnight.
+#[derive(Debug, Clone)]
+pub struct ListeningReport {
+    periods: [Listening; 3],
+    week: Option<Box<am_db::listening::Week>>,
+}
+
+/// Build the queue only on request. Keep the first day each song led.
+pub(crate) fn weekly_highlights(week: &am_db::listening::Week) -> Vec<Track> {
+    let mut tracks = Vec::with_capacity(7);
+    for (song, _) in week.days.iter().filter_map(|day| day.top.as_deref()) {
+        if crate::queue::playable(song) && !tracks.iter().any(|track: &Track| track.id == song.id) {
+            tracks.push(song.clone());
+        }
+    }
+    tracks
+}
+
+async fn listening_report(db: am_db::Db, today: NaiveDate) -> Result<Box<ListeningReport>, String> {
+    let periods = listening(db.clone(), today).await?;
+    let week = if periods[0].plays == 0 {
+        None
+    } else {
+        match am_db::listening::week(&db, KIND, today).await {
+            Ok(week) if week.plays() > 0 || week.previous > 0 => Some(Box::new(week)),
+            Ok(_) => None,
+            Err(error) => {
+                tracing::warn!(%error, "weekly listening counts not available");
+                None
+            }
+        }
+    };
+    Ok(Box::new(ListeningReport { periods, week }))
 }
 
 /// Load all time, this year and this month when Account opens. Switching
@@ -42,14 +82,20 @@ async fn listening(db: am_db::Db, today: NaiveDate) -> Result<[Listening; 3], St
         Some(month..month + Months::new(1)),
     ];
     let mut views: [Listening; 3] = Default::default();
+    let skips = am_db::listening::skips(&db, KIND, today)
+        .await
+        .map_err(|e| e.to_string())?;
     let mut tracks = HashMap::new();
-    for (view, dates) in views.iter_mut().zip(periods) {
+    for ((view, dates), skipped) in views.iter_mut().zip(periods).zip(skips) {
         let summary = db
             .play_summary(KIND, dates, MOST_PLAYED)
             .await
             .map_err(|e| e.to_string())?;
         view.plays = summary.plays;
         view.songs = summary.unique;
+        view.listened_ms = summary.listened_ms;
+        view.finished = summary.finished;
+        view.skipped = skipped;
         // Each remaining period is a subset of this one.
         if summary.plays == 0 {
             break;
@@ -73,6 +119,14 @@ async fn listening(db: am_db::Db, today: NaiveDate) -> Result<[Listening; 3], St
 }
 
 impl App {
+    /// Invalidate a read started before the history or account changed.
+    pub(crate) fn clear_listening(&mut self) {
+        self.listening_request = self.listening_request.wrapping_add(1);
+        self.listening = None;
+        self.listening_week = None;
+        self.calendar.clear();
+    }
+
     /// Opens the song of now again, to go on with it in another format. What
     /// is on this computer stays in the one it has.
     fn reopen_in(&mut self, format: am_core::AudioFormat) -> Task<Message> {
@@ -93,6 +147,7 @@ impl App {
         };
         let keys = self.services.key_source.clone();
         let cache = self.services.ram_cache.clone();
+        let choice = self.preload_context().choice();
         Task::perform(
             async move {
                 let opened = am_applemusic::AppleTrackSource::open(
@@ -100,7 +155,7 @@ impl App {
                     &id,
                     keys,
                     None,
-                    format,
+                    choice,
                     None,
                     Some(cache),
                 );
@@ -123,8 +178,8 @@ impl App {
         )
     }
 
-    /// Whether the device is used by this program alone, to receive the samples of the
-    /// songs as they are.
+    /// Whether the device is used by this program alone, at the rate of the songs. Their
+    /// samples arrive as they are only with Bit-perfect, not with Match Sample Rate.
     pub(crate) fn is_direct(&self) -> bool {
         self.services.config.lock().audio.output_mode.is_exclusive()
     }
@@ -138,7 +193,19 @@ impl App {
     }
 
     fn toggle_bit_perfect(&mut self) -> Task<Message> {
-        let direct = !self.is_direct();
+        let on = !self.services.config.lock().audio.is_bit_perfect();
+        self.set_direct(on, false)
+    }
+
+    fn toggle_match_rate(&mut self) -> Task<Message> {
+        let on = !self.services.config.lock().audio.matches_rate();
+        self.set_direct(on, on)
+    }
+
+    /// Takes the device for this program alone or gives it back, with the effects or
+    /// without: each of the two switches turns the other one off.
+    fn set_direct(&mut self, direct: bool, effects: bool) -> Task<Message> {
+        let before = self.open_mode();
         self.forget_transition();
         let device = {
             let mut config = self.services.config.lock();
@@ -147,9 +214,17 @@ impl App {
             } else {
                 am_config::OutputMode::Shared
             };
+            config.audio.exclusive_effects = effects;
             config.audio.device.clone()
         };
+        self.preloader
+            .invalidate_mismatched(&self.preload_context());
         let mode = self.open_mode();
+        if mode == before {
+            // Same devices, and the song is already in its own format.
+            self.services.engine.reconfigure(mode, effects, device);
+            return Task::none();
+        }
         // The two modes call the same device in two ways; the name is what they share.
         let name = device.as_deref().and_then(|key| {
             let known = am_output::chosen(&self.devices, key);
@@ -191,8 +266,14 @@ impl App {
         let find = |wanted: Option<&str>| am_output::chosen(&self.devices, wanted?);
         let same = find(name.as_deref()).or_else(|| find(key.as_deref()));
         let device = same.map(|device| device.key.clone());
-        self.services.config.lock().audio.device = device.clone();
-        self.services.engine.reconfigure(mode, device);
+        let effects = {
+            let mut config = self.services.config.lock();
+            config.audio.device = device.clone();
+            config.audio.exclusive_effects
+        };
+        self.preloader
+            .invalidate_mismatched(&self.preload_context());
+        self.services.engine.reconfigure(mode, effects, device);
         if !self.is_direct() {
             return Task::none();
         }
@@ -274,10 +355,13 @@ impl App {
                 if before == format {
                     return Task::none();
                 }
+                self.preloader
+                    .invalidate_mismatched(&self.preload_context());
                 self.sync_preloader();
                 return self.reopen_in(format);
             }
             Message::ToggleBitPerfect => return self.toggle_bit_perfect(),
+            Message::ToggleMatchRate => return self.toggle_match_rate(),
             Message::OutputsChanged {
                 mode,
                 key,
@@ -366,25 +450,60 @@ impl App {
                     self.error = Some(error.to_string());
                 }
             }
+            Message::SetHistoryLimit(limit) if limit != self.recent.limit() => {
+                self.clear_listening();
+                self.recent.set_limit(limit);
+                return self.recent.read(self.db());
+            }
             Message::ClearHistory => {
+                self.clear_listening();
+                self.played.clear();
+                return self.recent.clear(self.db());
+            }
+            Message::HistoryCleared(Err(error)) => {
+                self.error = Some(error);
+                return self.recent.read(self.db());
+            }
+            Message::PlayHighlights(request)
+                if self.screen == Screen::Account && self.listening_request == request =>
+            {
+                let Some(week) = &self.listening_week else {
+                    return Task::none();
+                };
+                let tracks = weekly_highlights(week);
+                if tracks.is_empty() {
+                    return Task::none();
+                }
+                // One action, without unshuffling and rebuilding the old queue.
+                self.play_after_load = None;
+                self.shuffle = false;
+                let task = self.play_tracks(tracks, 0);
+                self.queue_source = Some(tr("Last 7 Days on This PC").to_owned());
+                return task;
+            }
+            Message::LoadListening if self.screen == Screen::Account => {
+                self.listening_request = self.listening_request.wrapping_add(1);
+                let request = self.listening_request;
                 let db = self.db();
+                let ready = self.recent.ready(&db);
                 return Task::perform(
                     async move {
-                        db.clear_history().await.map_err(|e| e.to_string())?;
-                        crate::collections::load(db).await
+                        ready.await?;
+                        listening_report(db, chrono::Local::now().date_naive()).await
                     },
-                    Message::CollectionsLoaded,
+                    move |result| Message::ListeningLoaded { request, result },
                 );
             }
-            Message::LoadListening => {
-                return Task::perform(
-                    listening(self.db(), chrono::Local::now().date_naive()),
-                    Message::ListeningLoaded,
-                );
-            }
-            Message::ListeningLoaded(Ok(listening)) => self.listening = Some(listening),
-            Message::ListeningLoaded(Err(error)) => {
-                tracing::warn!(%error, "listening counts not available");
+            Message::ListeningLoaded { request, result }
+                if self.screen == Screen::Account && self.listening_request == request =>
+            {
+                match result {
+                    Ok(report) => {
+                        self.listening = Some(report.periods);
+                        self.listening_week = report.week;
+                    }
+                    Err(error) => tracing::warn!(%error, "listening counts not available"),
+                }
             }
             _ => {}
         }
@@ -445,6 +564,51 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn match_sample_rate_asks_for_the_rates_of_the_device() {
+        use am_output::{DeviceFormat, DeviceInfo, OpenMode};
+        let (mut app, _) = App::new(crate::glass::preview_tests::services().await);
+        let rates = [44_100, 96_000];
+        let format = |rate| DeviceFormat::new(am_core::SampleKind::S24, rate, 2);
+        let dac = DeviceInfo {
+            key: "dac".into(),
+            name: "DAC".into(),
+            is_default: true,
+            formats: rates.map(format).to_vec(),
+            max_channels: 2,
+            exclusive_capable: true,
+            open_modes: vec![OpenMode::Shared, OpenMode::Exclusive],
+        };
+        let found = |mode| Message::OutputsChanged {
+            mode,
+            key: None,
+            name: None,
+            result: Ok(vec![dac.clone()]),
+        };
+        let any = am_applemusic::Choice::from(app.config().apple_music.format);
+        drop(app.update(found(OpenMode::Shared)));
+        let shared = app.preload_context();
+        assert_eq!(shared.choice(), any);
+
+        // The tasks that enumerate devices are left unstarted.
+        drop(app.update(Message::ToggleMatchRate));
+        assert_ne!(app.preload_context(), shared);
+        drop(app.update(found(OpenMode::Exclusive)));
+        let matching = app.preload_context();
+        assert_eq!(matching.choice(), any.at_rates(rates));
+        assert_ne!(matching.choice(), any);
+
+        drop(app.update(Message::ToggleBitPerfect));
+        assert_eq!(app.preload_context(), matching);
+        drop(app.update(Message::ToggleMatchRate));
+        assert_eq!(app.preload_context(), matching);
+
+        drop(app.update(Message::ToggleMatchRate));
+        drop(app.update(found(OpenMode::Shared)));
+        assert_eq!(app.preload_context(), shared);
+        app.services.engine.shutdown();
+    }
+
+    #[tokio::test]
     async fn listening_resolves_the_same_song_in_every_period() {
         let db = am_db::Db::open_memory().await.unwrap();
         let track: Track = serde_json::from_value(serde_json::json!({
@@ -462,6 +626,45 @@ mod tests {
         for view in listening(db, day).await.unwrap() {
             assert_eq!(view.most_played, [(track.clone(), 1)]);
         }
+    }
+
+    #[tokio::test]
+    async fn a_late_account_read_cannot_restore_cleared_history() {
+        let services = crate::glass::preview_tests::services().await;
+        let mut app = App::new(services.clone()).0;
+        app.screen = Screen::Account;
+        let db = app.db();
+        let today = chrono::Local::now().date_naive();
+        assert!(listening_report(db.clone(), today)
+            .await
+            .unwrap()
+            .week
+            .is_none());
+        db.record_play(KIND, "one", 0, false).await.unwrap();
+        let request = app.listening_request;
+        let result = listening_report(db.clone(), today).await;
+        assert_eq!(result.as_ref().unwrap().periods[0].plays, 1);
+        app.screen = Screen::Home;
+        drop(app.dispatch(Message::ListeningLoaded {
+            request,
+            result: result.clone(),
+        }));
+        assert!(app.listening.is_none());
+        app.screen = Screen::Account;
+        drop(app.dispatch(Message::ListeningLoaded {
+            request,
+            result: result.clone(),
+        }));
+        assert!(app.listening_week.is_some());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        app.dispatch(Message::ClearHistory).spawn(tx);
+        drop(app.dispatch(rx.recv().await.unwrap()));
+        assert_eq!(db.play_count(KIND).await.unwrap(), 0);
+        drop(app.dispatch(Message::ListeningLoaded { request, result }));
+        assert!(app.listening.is_none());
+        assert!(app.listening_week.is_none());
+        drop(app);
+        services.engine.shutdown();
     }
 
     #[tokio::test]

@@ -56,9 +56,9 @@ impl GlassApp {
             )
             .clamp(0.0, 1.0);
         let area = rect(
-            SIDEBAR_WIDTH,
+            sidebar_width(),
             0.0,
-            screen.width() - SIDEBAR_WIDTH,
+            screen.width() - sidebar_width(),
             screen.height(),
         );
         ui.ctx.background().fill(area, 0.0, page.paper.alpha(shown));

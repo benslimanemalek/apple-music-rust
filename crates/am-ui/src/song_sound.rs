@@ -47,7 +47,10 @@ pub enum SoundMsg {
     Paste,
     /// The text of a profile, unless none was chosen.
     Profile(Option<String>),
+    /// The equalizers the user saved.
+    Preset(crate::eq_presets::PresetMsg),
     ToggleEven,
+    ToggleMonoAudio,
     Effect(Effect),
     /// The effect belongs to the current song alone, or to all.
     EffectOfSong(bool),
@@ -173,6 +176,7 @@ pub(crate) struct SongSound {
     kept: Option<Instant>,
     changed: bool,
     timer: Option<Timer>,
+    pub(crate) presets: crate::eq_presets::Presets,
     /// The songs that have an effect of their own.
     effects: HashMap<String, Effect>,
     /// The library has to be read again.
@@ -180,7 +184,7 @@ pub(crate) struct SongSound {
 }
 
 impl App {
-    fn tone(&self) -> Tone {
+    pub(crate) fn tone(&self) -> Tone {
         let audio = &self.services.config.lock().audio;
         Tone {
             equalizer: audio.equalizer_on.then(|| {
@@ -195,6 +199,7 @@ impl App {
             level: audio.even_volume,
             late_night: audio.equalizer_on
                 && audio.equalizer_preset == am_config::EqualizerPreset::LateNight,
+            mono_mix: audio.mono_audio,
         }
     }
 
@@ -208,7 +213,10 @@ impl App {
         let effect = own.copied().unwrap_or_else(all).sane();
         // What is on air now cannot be heard faster than it is said.
         if self.on_radio() {
-            Effect::new(1.0, effect.reverb)
+            Effect {
+                speed: 1.0,
+                ..effect
+            }
         } else {
             effect
         }
@@ -225,7 +233,9 @@ impl App {
 
     /// The song or its effect changed.
     pub(crate) fn follow_effect(&self) {
-        self.services.engine.set_effect(self.effect());
+        let effect = self.effect();
+        self.listening_time.rate(effect.speed);
+        self.services.engine.set_effect(effect);
     }
 
     fn change_effect(&mut self, effect: Effect) -> Task<Message> {
@@ -443,15 +453,17 @@ impl App {
                     ),
                 };
                 self.notify(rust_glass::icon::Icon::Check, text);
-                let audio = &mut self.services.config.lock().audio;
-                audio.preamp = profile.preamp.clamp(-Point::GAIN, Point::GAIN);
-                audio.equalizer_points = profile.points;
-                audio.equalizer_preset = am_config::EqualizerPreset::None;
-                (audio.equalizer_on, audio.equalizer_expert) = (true, true);
+                self.apply_filters(profile.preamp, profile.points);
+                return Task::none();
             }
+            SoundMsg::Preset(message) => return self.update_presets(message),
             SoundMsg::ToggleEven => {
                 let audio = &mut self.services.config.lock().audio;
                 audio.even_volume = !audio.even_volume;
+            }
+            SoundMsg::ToggleMonoAudio => {
+                let audio = &mut self.services.config.lock().audio;
+                audio.mono_audio = !audio.mono_audio;
             }
             SoundMsg::Effect(effect) => return self.change_effect(effect.sane()),
             SoundMsg::EffectOfSong(only) => {
@@ -472,6 +484,7 @@ impl App {
             }
             SoundMsg::SaveEffect(SavedEffect { name, effect }) => {
                 let name = match name.trim() {
+                    "" if !effect.orbit.is_off() => format!("360° · {:.0} s", effect.orbit.seconds),
                     "" => format!("{:.2}× · {:.0}%", effect.speed, effect.reverb * 100.0),
                     name => name.chars().take(40).collect(),
                 };
@@ -713,6 +726,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_moving_sound_is_kept_for_its_song_and_in_a_saved_effect() {
+        use am_core::orbit::{Ease, Orbit, Path};
+        let mut app = app().await;
+        let moving = Effect {
+            orbit: Orbit {
+                ease: Ease::Custom,
+                curve: [0.25, 0.5, 0.75, 1.0],
+                ..Orbit::new(Path::Eight, 7.0, 0.5)
+            },
+            ..Effect::new(1.0, 0.2)
+        };
+        let _ = app.update_sound(SoundMsg::Effect(moving));
+        let _ = app.update_sound(SoundMsg::EffectOfSong(true));
+        assert_eq!(app.effect(), moving);
+        assert!(app.effect_for(Some(&song("b"))).is_plain());
+        let _ = app.update_sound(SoundMsg::SaveEffect(SavedEffect {
+            name: String::new(),
+            effect: moving,
+        }));
+        let written = serde_json::to_string(&app.config().audio).expect("json");
+        let read: am_config::AudioConfig = serde_json::from_str(&written).expect("config");
+        assert_eq!(read.effects[0].effect, moving);
+        assert_eq!(read.effects[0].name, "360° · 7 s");
+        app.services.engine.shutdown();
+    }
+
+    #[tokio::test]
     async fn a_missing_account_is_not_an_error_over_the_sign_in() {
         let mut app = app().await;
         let missing = am_catalog::CatalogError::NotConnected.to_string();
@@ -825,6 +865,23 @@ mod tests {
             am_config::EqualizerPreset::None
         );
         assert!(!app.tone().late_night);
+
+        app.services.engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn mono_audio_toggle_updates_tone_and_config() {
+        let mut app = app().await;
+        assert!(!app.config().audio.mono_audio);
+        assert!(!app.tone().mono_mix);
+
+        let _ = app.update_sound(SoundMsg::ToggleMonoAudio);
+        assert!(app.config().audio.mono_audio);
+        assert!(app.tone().mono_mix);
+
+        let _ = app.update_sound(SoundMsg::ToggleMonoAudio);
+        assert!(!app.config().audio.mono_audio);
+        assert!(!app.tone().mono_mix);
 
         app.services.engine.shutdown();
     }

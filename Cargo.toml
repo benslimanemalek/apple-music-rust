@@ -8,6 +8,7 @@ members = [
     "crates/am-fps",
     "crates/am-output",
     "crates/am-audio",
+    "crates/am-sing",
     "crates/am-analysis",
     "crates/am-automix",
     "crates/am-applemusic",
@@ -17,6 +18,9 @@ members = [
     "crates/am-local",
     "crates/am-meta",
     "crates/am-platform",
+    "crates/am-connect",
+    "crates/am-airplay",
+    "crates/am-fonts",
     "crates/am-ui",
     "crates/am-app",
     "crates/am-android",
@@ -24,7 +28,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.8"
+version = "0.3.3"
 edition = "2021"
 rust-version = "1.90"
 license = "MIT OR Apache-2.0"
@@ -37,6 +41,7 @@ am-db = { path = "crates/am-db" }
 am-fps = { path = "crates/am-fps" }
 am-output = { path = "crates/am-output" }
 am-audio = { path = "crates/am-audio" }
+am-sing = { path = "crates/am-sing" }
 am-analysis = { path = "crates/am-analysis" }
 am-automix = { path = "crates/am-automix" }
 am-applemusic = { path = "crates/am-applemusic" }
@@ -46,6 +51,9 @@ am-catalog = { path = "crates/am-catalog" }
 am-local = { path = "crates/am-local" }
 am-meta = { path = "crates/am-meta" }
 am-platform = { path = "crates/am-platform" }
+am-connect = { path = "crates/am-connect" }
+am-airplay = { path = "crates/am-airplay" }
+am-fonts = { path = "crates/am-fonts" }
 am-ui = { path = "crates/am-ui" }
 
 anyhow = "1"
@@ -116,6 +124,9 @@ debug = false
 # Sound has to keep up with the clock, even here.
 [profile.dev.package.am-analysis]
 opt-level = 1
+
+[profile.dev.package.am-sing]
+opt-level = 2
 
 [profile.dev.package.am-audio]
 opt-level = 1

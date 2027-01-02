@@ -179,17 +179,27 @@ pub fn parse_master(text: &str) -> MasterPlaylist {
     out
 }
 
-/// Reads `NAME=value` out of an attribute list, honouring quotes.
+/// Reads `NAME=value` out of an RFC 8216 attribute list, matching full attribute
+/// names and honouring quoted values that contain commas or `=`.
 pub fn attribute(list: &str, key: &str) -> Option<String> {
-    let needle = format!("{key}=");
-    let start = list.find(&needle)? + needle.len();
-    let rest = &list[start..];
-    if let Some(stripped) = rest.strip_prefix('"') {
-        let end = stripped.find('"')?;
-        return Some(stripped[..end].to_string());
+    let mut rest = list;
+    loop {
+        rest = rest.trim_start_matches([' ', '\t', ',']);
+        let eq = rest.find('=')?;
+        let name = rest[..eq].trim();
+        let after = &rest[eq + 1..];
+        let (value, next) = if let Some(quoted) = after.strip_prefix('"') {
+            let end = quoted.find('"')?;
+            (&quoted[..end], &quoted[end + 1..])
+        } else {
+            let end = after.find(',').unwrap_or(after.len());
+            (after[..end].trim(), &after[end..])
+        };
+        if name == key {
+            return Some(value.to_string());
+        }
+        rest = next.trim_start_matches([' ', '\t']).strip_prefix(',')?;
     }
-    let end = rest.find(',').unwrap_or(rest.len());
-    Some(rest[..end].trim().to_string())
 }
 
 /// One media segment.
@@ -235,6 +245,10 @@ pub fn parse_media(text: &str) -> MediaPlaylist {
             continue;
         }
         if let Some(rest) = line.strip_prefix("#EXT-X-KEY:") {
+            if attribute(rest, "METHOD").as_deref() == Some("NONE") {
+                current_key = None;
+                continue;
+            }
             if let Some(uri) = attribute(rest, "URI") {
                 // Non-FairPlay keys (Widevine/PlayReady data: uris) are kept out of the
                 // segment assignment: we only ever ask for skd contexts.
@@ -285,12 +299,57 @@ pub fn parse_media(text: &str) -> MediaPlaylist {
     out
 }
 
+/// The sample rates of ALAC on Apple Music.
+const RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
+
+/// The format a song is asked for in, and the rates its samples can be played at
+/// as they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Choice {
+    pub format: AudioFormat,
+    /// A bit for each of `RATES`; none when any rate will do.
+    rates: u8,
+}
+
+impl From<AudioFormat> for Choice {
+    fn from(format: AudioFormat) -> Self {
+        Self { format, rates: 0 }
+    }
+}
+
+impl Choice {
+    /// For a device that plays nothing but these rates. An empty list tells nothing
+    /// of it.
+    pub fn at_rates(self, device: impl IntoIterator<Item = u32>) -> Self {
+        let bit = |rate| RATES.iter().position(|known| *known == rate);
+        let rates = device.into_iter().filter_map(bit);
+        Self {
+            rates: rates.fold(0, |all, bit| all | 1 << bit),
+            ..self
+        }
+    }
+
+    pub(crate) fn rates(self) -> u8 {
+        self.rates
+    }
+
+    fn plays(self, rate: u32) -> bool {
+        let known = RATES.iter().position(|known| *known == rate);
+        self.rates == 0 || known.is_some_and(|bit| self.rates & 1 << bit != 0)
+    }
+}
+
 /// Chooses the rendition for the format the listener wants.
+///
+/// A lossless one the device can play as it is comes before a better one that the
+/// system would have to convert.
 ///
 /// The Dolby streams themselves (EC-3, AC-3) cannot be decoded here, so they come
 /// after everything else: `Dolby` takes the Atmos mix that Apple renders to two
 /// channels. A song without the wanted format gets the best of the others.
-pub fn select_rendition(master: &MasterPlaylist, format: AudioFormat) -> Option<&Rendition> {
+pub fn select_rendition(master: &MasterPlaylist, choice: impl Into<Choice>) -> Option<&Rendition> {
+    let choice = choice.into();
+    let format = choice.format;
     master
         .renditions
         .iter()
@@ -315,7 +374,8 @@ pub fn select_rendition(master: &MasterPlaylist, format: AudioFormat) -> Option<
                 _ if rendered => (5, bitrate, 0),
                 _ => (3, bitrate, 0),
             };
-            (rank, first, then)
+            let converted = quality.codec == Codec::Alac && !choice.plays(quality.sample_rate);
+            (rank, converted, first, then)
         })
 }
 
@@ -437,6 +497,26 @@ mod tests {
     }
 
     #[test]
+    fn a_device_gets_the_best_rate_it_can_play() {
+        let all = [44_100, 96_000, 192_000].map(|rate| {
+            format!("#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO=\"audio-alac-stereo-{rate}-24\"\nhttps://{rate}\n")
+        });
+        let chosen = |lines: &[String], rates: &[u32]| {
+            let choice = Choice::from(AudioFormat::HiRes).at_rates(rates.iter().copied());
+            let master = parse_master(&lines.concat());
+            select_rendition(&master, choice).map(|r| r.quality.sample_rate)
+        };
+        // The speakers of a Mac stop at 96 kHz.
+        let mac = [44_100, 48_000, 88_200, 96_000];
+        assert_eq!(chosen(&all, &mac), Some(96_000));
+        assert_eq!(chosen(&all, &[44_100, 48_000]), Some(44_100));
+        assert_eq!(chosen(&all, &[44_100, 192_000, 384_000]), Some(192_000));
+        // Nothing is known of the device, or no rate of the song suits it.
+        assert_eq!(chosen(&all, &[]), Some(192_000));
+        assert_eq!(chosen(&all[2..], &mac), Some(192_000));
+    }
+
+    #[test]
     fn each_format_takes_its_own_rendition() {
         let groups = [
             "audio-ec3-768",
@@ -534,5 +614,45 @@ mod tests {
         assert_eq!(q[0].sample_rate, 192_000);
         assert_eq!(q[0].sample_kind, SampleKind::S24);
         assert_eq!(q[2].codec, Codec::Aac);
+    }
+
+    #[test]
+    fn attribute_matches_exact_names_and_respects_quotes() {
+        let list = r#"AVERAGE-BANDWIDTH=900000,NAME="BANDWIDTH=999,X=1",BANDWIDTH=70400,CODECS="mp4a.40.2,alac",URI="https://x/y""#;
+        assert_eq!(attribute(list, "BANDWIDTH").as_deref(), Some("70400"));
+        assert_eq!(
+            attribute(list, "AVERAGE-BANDWIDTH").as_deref(),
+            Some("900000")
+        );
+        assert_eq!(
+            attribute(list, "NAME").as_deref(),
+            Some("BANDWIDTH=999,X=1")
+        );
+        assert_eq!(attribute(list, "CODECS").as_deref(), Some("mp4a.40.2,alac"));
+        assert_eq!(attribute(list, "URI").as_deref(), Some("https://x/y"));
+        assert_eq!(attribute(list, "WIDTH"), None);
+        assert_eq!(attribute("AVERAGE-BANDWIDTH=900000", "BANDWIDTH"), None);
+        assert_eq!(attribute(r#"URI="unclosed"#, "URI"), None);
+    }
+
+    #[test]
+    fn key_method_none_clears_active_key() {
+        let text = "#EXTM3U\n\
+            #EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://itunes.apple.com/p1;c23\"\n\
+            #EXTINF:4.0,\nenc1.mp4\n\
+            #EXT-X-KEY:METHOD=NONE\n\
+            #EXTINF:4.0,\nclear.mp4\n\
+            #EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://itunes.apple.com/p2;c23\"\n\
+            #EXTINF:4.0,\nenc2.mp4\n";
+        let playlist = parse_media(text);
+        assert_eq!(
+            playlist.segments[0].key.as_deref(),
+            Some("skd://itunes.apple.com/p1;c23")
+        );
+        assert_eq!(playlist.segments[1].key, None);
+        assert_eq!(
+            playlist.segments[2].key.as_deref(),
+            Some("skd://itunes.apple.com/p2;c23")
+        );
     }
 }

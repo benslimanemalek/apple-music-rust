@@ -14,7 +14,7 @@ pub(in crate::glass) fn transport_width(show: PlayerButtons, modes: bool) -> f32
 }
 
 pub(super) fn trailing_width(show: PlayerButtons, roomy: bool) -> f32 {
-    let icons = [show.effects, show.queue, show.lyrics]
+    let icons = [show.effects, show.connect, show.queue, show.lyrics]
         .into_iter()
         .filter(|v| *v)
         .count();
@@ -28,31 +28,55 @@ pub(super) fn trailing_width(show: PlayerButtons, roomy: bool) -> f32 {
     (volume + icons as f32 * (CONTROL + 4.0) - 4.0).max(0.0)
 }
 
-/// Hide the controls that do not fit without changing the saved choice.
-pub(super) fn narrow(mut show: PlayerButtons, width: f32) -> (PlayerButtons, f32) {
-    let full = width >= 430.;
-    show.favourite &= full;
-    show.quality &= full;
-    show.previous &= full;
-    show.queue &= full;
-    show.lyrics &= full;
-    show.shuffle &= width >= 520.;
-    show.repeat &= width >= 520.;
-    show.effects &= width >= 600.;
-    let mut total = transport_width(show, true) + 4.;
-    for visible in [
-        show.volume,
-        show.favourite,
-        show.quality,
-        show.queue,
-        show.lyrics,
-        show.effects,
-    ] {
-        if visible {
-            total += CONTROL + 4.;
+/// The cover, the gap before the title and the space before the first button.
+pub(super) const INSETS: f32 = 62.;
+
+pub(super) const MINI_WIDTH: f32 = 430.;
+
+/// Reserve the shortcut before deciding what fits. Its absence should not
+/// make the overflow menu appear on a phone or an unsupported platform.
+pub(super) fn compact_bar(
+    chosen: PlayerButtons,
+    width: f32,
+    airplay: bool,
+    offered: bool,
+) -> (PlayerButtons, f32, bool) {
+    let mini = offered && width >= MINI_WIDTH && chosen.mini_player;
+    let reserved = if mini { CONTROL + 4. } else { 0. };
+    let (show, controls) = narrow(chosen, width - reserved, airplay);
+    (show, controls + reserved, mini)
+}
+
+/// Keep room for both lines of the song. On a phone the last three places
+/// are for Play, Next and More. A hidden control gives its place to the next
+/// choice. When everything fits, the menu gives up its place too. The button of
+/// AirPlay, when there is one, always has a place of its own.
+pub(super) fn narrow(mut show: PlayerButtons, width: f32, airplay: bool) -> (PlayerButtons, f32) {
+    let stride = CONTROL + 4.;
+    let own = usize::from(airplay);
+    let places = ((width - INSETS - 130.) / stride).floor() as usize;
+    let places = places.saturating_sub(own).max(3);
+    let priority = [
+        &mut show.next,
+        &mut show.volume,
+        &mut show.previous,
+        &mut show.queue,
+        &mut show.lyrics,
+        &mut show.connect,
+        &mut show.shuffle,
+        &mut show.repeat,
+        &mut show.favourite,
+        &mut show.quality,
+        &mut show.effects,
+    ];
+    let wanted = 1 + priority.iter().filter(|&on| **on).count();
+    if wanted > places {
+        // One place each for Play and More.
+        for on in priority.into_iter().filter(|on| **on).skip(places - 2) {
+            *on = false;
         }
     }
-    (show, total)
+    (show, (wanted.min(places) + own) as f32 * stride)
 }
 
 pub(super) fn accessible(ui: &mut Ui, response: &Response, label: &str, enabled: bool) {
@@ -72,12 +96,21 @@ pub(super) fn accessible(ui: &mut Ui, response: &Response, label: &str, enabled:
     }
 }
 
+/// What a click does, beside a control the mouse rests on. A finger leaves
+/// nothing hovering, so a touch shows none.
+pub(in crate::glass) fn hint(ui: &mut Ui, response: &Response, label: &str) {
+    if response.hovered && !ui.ctx.input.touch {
+        tooltip(ui.ctx, response.id, response.rect, label);
+    }
+}
+
 impl GlassApp {
     pub(in crate::glass) fn choose_buttons(
         &mut self,
         ui: &mut Ui,
         immersive: bool,
         current: PlayerButtons,
+        connect_on: bool,
     ) {
         let mut buttons = current;
         let title = tr("Player Controls");
@@ -109,6 +142,14 @@ impl GlassApp {
                                     *visible = !*visible;
                                 }
                             }
+                            let connect = tr("Other Devices");
+                            if connect_on
+                                && ui
+                                    .add(MenuItem::new(connect).checked(buttons.connect))
+                                    .clicked()
+                            {
+                                buttons.connect = !buttons.connect;
+                            }
                             if !immersive
                                 && ui
                                     .add(MenuItem::new(tr("Lyrics")).checked(buttons.lyrics))
@@ -116,9 +157,24 @@ impl GlassApp {
                             {
                                 buttons.lyrics = !buttons.lyrics;
                             }
+                            if !immersive
+                                && HAS_MINI
+                                && ui
+                                    .add(
+                                        MenuItem::new(tr("Mini Player"))
+                                            .checked(buttons.mini_player),
+                                    )
+                                    .clicked()
+                            {
+                                buttons.mini_player = !buttons.mini_player;
+                            }
                             widgets::divider(ui);
                             if ui.add(MenuItem::new(tr("Restore"))).clicked() {
-                                buttons = PlayerButtons::default();
+                                buttons = if !immersive && crate::theme::golden() {
+                                    PlayerButtons::FEW
+                                } else {
+                                    PlayerButtons::default()
+                                };
                             }
                         });
                 });
@@ -139,12 +195,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compact_mini_player_only_reserves_space_when_shown() {
+        for width in [390., 429.5, 430., 486., 520., 576., 599., 624.] {
+            for enabled in [true, false] {
+                let chosen = PlayerButtons {
+                    mini_player: enabled,
+                    ..PlayerButtons::default()
+                };
+                for offered in [true, false] {
+                    let (shown, controls, mini) = compact_bar(chosen, width, false, offered);
+                    assert_eq!(mini, enabled && offered && width >= 430.);
+                    assert_eq!(shown.mini_player, enabled);
+                    assert!(width - INSETS - controls >= 130.);
+                    if !mini {
+                        assert_eq!((shown, controls), narrow(chosen, width, false));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn all_combinations_fit_and_leave_room_for_play() {
         let defaults = PlayerButtons::default();
         assert_eq!(transport_width(defaults, true), 176.);
-        assert_eq!(trailing_width(defaults, true), 232.);
-        assert_eq!(trailing_width(defaults, false), 140.);
-        for mask in 0..1024 {
+        assert_eq!(trailing_width(defaults, true), 268.);
+        assert_eq!(trailing_width(defaults, false), 176.);
+        for mask in 0..4096 {
             let on = |i: u32| mask & (1 << i) != 0;
             let show = PlayerButtons {
                 previous: on(0),
@@ -157,18 +234,53 @@ mod tests {
                 effects: on(7),
                 queue: on(8),
                 lyrics: on(9),
+                connect: on(10),
+                mini_player: on(11),
             };
             let left = transport_width(show, true);
             assert!((CONTROL..=176.).contains(&left));
-            for (width, roomy) in [(600., false), (860., true)] {
+            for (width, roomy) in [(super::WIDE, false), (860., true)] {
                 let right = trailing_width(show, roomy);
-                assert!(right >= 0. && width - left - right - 40. >= 244.);
+                assert!(right >= 0. && width - left - right - 40. >= 208.);
             }
-            for width in [264., 429., 430., 519., 520., 599., 600., 624.] {
-                let (visible, controls) = narrow(show, width);
-                assert_eq!(visible.effects, width >= 600. && show.effects);
+            let mut last = 0.;
+            for width in [
+                264., 320., 334., 335.5, 336., 429., 430., 519., 520., 599., 600., 623., 624.,
+            ] {
+                let (visible, controls) = narrow(show, width, false);
+                assert_eq!(visible.mini_player, show.mini_player);
                 assert_eq!(visible.next, show.next);
-                assert!(controls >= 36. && width - controls - 62. >= 40.);
+                let count = |b: PlayerButtons| {
+                    [
+                        b.previous,
+                        b.next,
+                        b.shuffle,
+                        b.repeat,
+                        b.quality,
+                        b.favourite,
+                        b.volume,
+                        b.effects,
+                        b.queue,
+                        b.lyrics,
+                        b.connect,
+                    ]
+                };
+                let mut drawn = 1 + usize::from(visible != show);
+                for (on, wanted) in count(visible).into_iter().zip(count(show)) {
+                    assert!(!on || wanted);
+                    drawn += usize::from(on);
+                }
+                assert_eq!(controls, drawn as f32 * (CONTROL + 4.));
+                assert!(controls >= last);
+                last = controls;
+                assert!(width - controls - INSETS >= if width < 300. { 94. } else { 130. });
+                // AirPlay takes the place of a button, which goes in the menu.
+                let (_, more) = narrow(show, width, true);
+                assert!(more >= controls);
+                assert!(width - more - INSETS >= if width < 336. { 58. } else { 130. });
+                if width == 624. {
+                    assert_eq!(visible, show);
+                }
             }
         }
     }
@@ -231,6 +343,15 @@ mod tests {
             };
             let label = tr("Player Controls");
             click(&mut host, &mut app, label, Role::ComboBox);
+            if height >= 844 {
+                assert_eq!(
+                    host.ctx
+                        .access_nodes()
+                        .iter()
+                        .any(|n| { n.role == Role::MenuItem && n.label == tr("Mini Player") }),
+                    !immersive && HAS_MINI
+                );
+            }
             save_preview(
                 &host,
                 width,

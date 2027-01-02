@@ -15,8 +15,10 @@ of the song, a studio equalizer, DJ-style transitions and sped up / slowed + rev
 ![Linux](https://img.shields.io/badge/Linux-Wayland%20%7C%20X11-FCC624)
 ![Lossless up to 24-bit 192 kHz](https://img.shields.io/badge/Lossless-24--bit%20%2F%20192%20kHz-1DB9A0)
 ![Rust 1.90+](https://img.shields.io/badge/Rust-1.90%2B-B7410E?logo=rust)
-![11 languages](https://img.shields.io/badge/Languages-11-8A2BE2)
+![12 languages](https://img.shields.io/badge/Languages-12-8A2BE2)
 ![Status: alpha](https://img.shields.io/badge/Status-alpha-orange)
+
+### [<img src="https://img.shields.io/badge/Join%20our%20Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join our Discord server" height="38"/>](https://discord.gg/cckAG9cT9R)
 
 [Lossless](#lossless-on-windows-and-linux) · [Bit-perfect](#bit-perfect-output) · [See it](#see-it) · [Always in sync](#always-in-sync-with-apples-apps) · [Why](#why-this-exists) · [Is it safe?](#is-it-safe) · [Install it](#install-it)
 
@@ -68,11 +70,17 @@ While a song plays, the line under the switch says **Intact** or **Not intact**,
 
 - The equalizer, effects, even volume and transitions are skipped.
 - Other apps are silent while music plays. The device is given back when you pause.
+- On macOS, Bluetooth headphones and speakers are not taken: Bluetooth compresses the sound anyway, so the song plays
+  through the system mixer.
 - If the device can't be taken, the song plays through the system mixer and the app tells you why. On Windows, check
   that the device's properties, under *Advanced*, allow applications to take exclusive control.
 
 It has been checked sample by sample on virtual devices on all three systems, at 44.1, 96 and 192 kHz in 16 and
 24 bit, but not yet on a physical sound card. On macOS, songs with 32-bit samples are not exact.
+
+**If you want the equalizer too**, switch on **Match Sample Rate** instead, just below. The app still takes the sound card
+and sets it to the rate of each song, but the equalizer, effects and even volume work. They change the samples, so this is not
+bit-perfect. Turning on one of the two switches turns the other off.
 
 ### Dolby Atmos, on headphones
 
@@ -131,7 +139,7 @@ From the first start to the last page, in order.
 <table>
 <tr>
 <td width="55%"><img src="docs/media/01-welcome.webp" alt="Hello screen, language, light or dark, sign in"/></td>
-<td><b>Hello.</b><br/>Swipe up, pick one of 11 languages, light or dark, and sign in with your Apple Account. Two-factor codes are supported.</td>
+<td><b>Hello.</b><br/>Swipe up, pick one of 12 languages, light or dark, and sign in with your Apple Account. Two-factor codes are supported.</td>
 </tr>
 </table>
 
@@ -237,10 +245,19 @@ in Settings before sharing. Choose what to hide and how long to show a paused so
 
 ### Last.fm
 
-Last.fm is off by default. To connect it, open **Settings → Last.fm → Set Up**. Choose
-**Get API Key** to [register a desktop app](https://www.last.fm/api/account/create).
-Last.fm [requires Pro for API access](https://www.last.fm/api/authentication). Enter your API key
-and shared secret, choose **Connect**, approve access on Last.fm in your browser, then choose **Finish**.
+Last.fm is off by default. Open **Settings → Integrations** and find **Last.fm**.
+
+- If you see **Connect**, choose it and approve access in your browser. The player shows
+  your Last.fm account name when sign-in is complete.
+- If you see **Set Up**, enter your own API key and shared secret. Choose **Get API Key**
+  to [register a new application](https://www.last.fm/api/account/create) if you need one.
+  Then choose **Connect** and approve access in your browser.
+
+If an older registration can’t return to the player automatically, enable **Manual Finish**
+before connecting. After approval, return to the player and choose **Finish**.
+
+[Last.fm allows existing keys to scrobble without Pro](https://support.last.fm/t/api-update-pro-will-not-be-required-to-use-scrobbling-methods/121188).
+The application owner needs Pro to create a key or use **Love** and **Unlove**.
 
 **Love Favourites** is on for new connections. Adding a favourite or listening to one
 for two seconds marks it as loved on Last.fm. You can turn this off before connecting.
@@ -303,8 +320,9 @@ Take the file for your system from the [latest release](https://github.com/chedi
 
 | System | File | How to start it |
 |---|---|---|
-| **Windows 10 and 11** | `windows-x64.exe` | Double-click it: there is nothing to install. If it doesn't open from Downloads, copy it to another folder and open the copy |
-| **Windows 11 on ARM**, such as Snapdragon laptops | `windows-arm64.exe` | The same |
+| **Windows 10 and 11**, with an installer | `windows-x64-setup.exe` | Double-click it. Windows asks for administrator rights, and you choose the folder. It adds the app to the Start menu and to *Installed apps*. Removing it there leaves your settings and downloads |
+| **Windows 10 and 11**, one file | `windows-x64.exe` | Double-click it: there is nothing to install. If it doesn't open from Downloads, copy it to another folder and open the copy |
+| **Windows 11 on ARM**, such as Snapdragon laptops | `windows-arm64-setup.exe` or `windows-arm64.exe` | The same |
 | **Ubuntu, Debian, Linux Mint, Pop!_OS** | `linux-x64.deb` | `sudo apt install ./apple-music-rust-linux-x64.deb`, then open it from your apps |
 | **Fedora** | `linux-x64.rpm` | `sudo dnf install ./apple-music-rust-linux-x64.rpm`, then open it from your apps |
 | **Arch Linux**, Manjaro, EndeavourOS | `linux-x64.pkg.tar.zst` | `sudo pacman -U ./apple-music-rust-linux-x64.pkg.tar.zst`, then open it from your apps. From version 0.2.4; [more here](packaging/aur/README.md) |
@@ -315,6 +333,7 @@ Take the file for your system from the [latest release](https://github.com/chedi
 | **Mac** with an Intel processor | `macos-x64.zip` | The same |
 
 - **The ARM and Mac files are new and have not been tried on a real computer yet.** If one doesn't work, open an issue. A release may leave out a system that could not be built.
+- **You can check where a file comes from.** `SHA256SUMS.txt` has the checksums, and from version 0.3.1 `gh attestation verify <file> --repo cheditx/apple-music-rust` tells whether GitHub built it from this repository.
 - **The programs aren't signed.** Windows may show a warning the first time. On a Mac, after the first attempt, allow the app in System Settings, Privacy & Security.
 - **The font.** If San Francisco isn't on your computer, the app takes it from Apple's site the first time it starts, about 14 MB, and shows the system font until then. It isn't included in the downloads because Apple doesn't let others hand it out, and [its licence](https://developer.apple.com/fonts/) is Apple's own. Settings also has other fonts, or one from a file of yours.
 - **Emoji** are those of your system. If you have Apple's, as an installed font or as `AppleColorEmoji.ttf` among your downloads, the app finds and uses them by itself; Settings can take them from any other file.
@@ -402,7 +421,14 @@ Found a problem? [Open an issue](https://github.com/cheditx/apple-music-rust/iss
 
 You can also use **Ctrl + Space** to play or pause, **Ctrl + ←/→** to change songs,
 **Ctrl + ↑/↓** to adjust the volume and **Ctrl + Alt + ←/→** to seek by five seconds.
-On macOS use Command and Option in place of Ctrl and Alt.
+On macOS use Command and Option in place of Ctrl and Alt. **Control + Command + F** or the green button
+fills the screen, and the green button with Option only makes the window larger. **Shift + Command + M**
+opens and closes the mini player, which stays above the other apps; a double click on it changes its size.
+
+## Community
+
+Questions, ideas, or something that doesn't work? **[Join the Discord server](https://discord.gg/cckAG9cT9R)**.
+For bugs, an [issue](https://github.com/cheditx/apple-music-rust/issues) is still the best place: it doesn't get lost.
 
 ## License
 

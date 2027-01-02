@@ -79,6 +79,41 @@ pub(super) const LYRICS: Icon = Icon {
     path: "M18.53 62.724c1.764 0 3.115-.81 5.257-2.707l9.816-8.638h16.62c8.72 0 13.777-5.152 13.777-13.777V15.053c0-8.625-5.056-13.777-13.777-13.777H13.777C5.057 1.276 0 6.42 0 15.053v22.549c0 8.633 5.27 13.777 13.456 13.777h1.016v6.793c0 2.812 1.511 4.552 4.057 4.552zm1.57-7.16v-8.11c0-1.81-.805-2.485-2.486-2.485h-3.55c-5.165 0-7.654-2.603-7.654-7.654V15.34c0-5.033 2.489-7.632 7.654-7.632h35.872c5.149 0 7.654 2.599 7.654 7.632v21.975c0 5.051-2.505 7.654-7.654 7.654H33.188c-1.835 0-2.702.33-4.012 1.65zm-2.212-32.177c0 3.398 2.156 5.936 5.388 5.936 1.361 0 2.592-.302 3.372-1.263h.385c-.868 2.231-3 3.845-5.303 4.4-.95.243-1.327.737-1.327 1.425 0 .8.658 1.36 1.51 1.36 3.174 0 8.8-3.775 8.8-10.6 0-4.138-2.602-7.336-6.588-7.336-3.576 0-6.237 2.518-6.237 6.078m15.663 0c0 3.398 2.134 5.936 5.387 5.936 1.34 0 2.593-.302 3.373-1.263h.39c-.865 2.231-3.023 3.845-5.308 4.4-.947.243-1.327.737-1.327 1.425 0 .8.636 1.36 1.51 1.36 3.178 0 8.779-3.775 8.779-10.6 0-4.138-2.577-7.336-6.567-7.336-3.577 0-6.237 2.518-6.237 6.078",
 };
 
+/// A microphone with two sparks, for Sing.
+pub(super) const SING: Icon = Icon {
+    name: "sing",
+    view: (32.0, 32.0),
+    width: 30.0,
+    mirrored: false,
+    // The head, the handle narrowing down to the left, and the sparks.
+    path: "M17.6 8.2a5.6 5.6 0 1 1 7.6 7.9c-1 .9-2.100 1.5-3.200 1.700l-6-6c.2-1.300.7-2.600 1.600-3.600zM14.9 13.3l4.9 4.9L9.600 27.4c-.8.7-1.800.7-2.500 0l-1.500-1.500c-.7-.7-.7-1.700 0-2.500zM8.800 7c.5 2.400 1.300 3.200 3.700 3.700-2.400.5-3.200 1.300-3.700 3.700-.5-2.400-1.3-3.2-3.7-3.700 2.400-.5 3.2-1.3 3.7-3.7zM23 21c.4 1.900 1.100 2.600 3 3-1.900.4-2.600 1.100-3 3-.4-1.900-1.100-2.6-3-3 1.900-.4 2.600-1.1 3-3z",
+};
+
+/// Where the music comes out, as on the iPhone.
+pub(super) const OUTPUT: Icon = Icon {
+    name: "output",
+    view: (32.0, 32.0),
+    width: 18.0,
+    mirrored: false,
+    path: "M6.55 24.78A13.6 13.6 0 1 1 25.45 24.78L23.92 23.20A11.4 11.4 0 1 0 8.08 23.20zM9.89 22.28A9.5 9.5 0 1 1 22.11 22.28L20.69 20.59A7.3 7.3 0 1 0 11.31 20.59zM12.68 19.26A5.4 5.4 0 1 1 19.32 19.26L18.03 17.60A3.3 3.3 0 1 0 13.97 17.60zM14.9 18.6Q16 17.4 17.1 18.6L24.6 27.4Q25.6 29.2 23.6 29.4L8.4 29.4Q6.4 29.2 7.4 27.4z",
+};
+
+pub(super) const QUEUE: Icon = Icon {
+    name: "queue",
+    view: (32.0, 30.0),
+    width: 18.0,
+    mirrored: false,
+    path: "M1.4 6.5a2.1 2.1 0 1 0 4.2 0a2.1 2.1 0 1 0 -4.2 0z M10.4 5.1H29.2a1.4 1.4 0 0 1 0 2.8H10.4a1.4 1.4 0 0 1 0 -2.8zM1.4 15a2.1 2.1 0 1 0 4.2 0a2.1 2.1 0 1 0 -4.2 0z M10.4 13.6H29.2a1.4 1.4 0 0 1 0 2.8H10.4a1.4 1.4 0 0 1 0 -2.8zM1.4 23.5a2.1 2.1 0 1 0 4.2 0a2.1 2.1 0 1 0 -4.2 0z M10.4 22.1H29.2a1.4 1.4 0 0 1 0 2.8H10.4a1.4 1.4 0 0 1 0 -2.8z",
+};
+
+pub(super) const CONNECT: Icon = Icon {
+    name: "connect",
+    view: (32.0, 28.0),
+    width: 22.0,
+    mirrored: false,
+    path: "M5 5h16a2 2 0 0 1 2 2v2h-2.2V7.2H5.2v9.6h9.6V19H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm5 16h4.8v2H7.5a1 1 0 0 1 0-2H10zm9-10h8a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2V13a2 2 0 0 1 2-2zm0 2v11h8V13h-8zm4 4.5a2 2 0 1 1 0 4 2 2 0 0 1 0-4z",
+};
+
 impl Icon {
     /// White pixels whose alpha is the coverage of the path, `width` wide.
     fn rasterize(&self, width: u32) -> (u32, u32, Vec<u8>) {
@@ -108,6 +143,18 @@ impl Icon {
     }
 
     pub(super) fn draw_width(&self, ui: &mut Ui, center: Vec2, color: Color, width: f32) {
+        let (area, image) = self.image(ui, center, width);
+        ui.painter().image(
+            area,
+            Corner::Radius(0.0),
+            image,
+            rect(0.0, 0.0, 1.0, 1.0),
+            color,
+        );
+    }
+
+    /// The same pixel-aligned symbol for a painter on a tilted plane.
+    pub(super) fn image(&self, ui: &mut Ui, center: Vec2, width: f32) -> (Rect, ImageId) {
         let density = ui.ctx.pixels_per_point.max(0.5);
         let wanted = (width * density).round().max(1.0) as u32;
         let key = crate::glyphs::image_key(("player-icon", self.name, wanted));
@@ -124,13 +171,7 @@ impl Icon {
         let corner = center - size * 0.5;
         let x = (corner.x * density).round() / density;
         let y = (corner.y * density).round() / density;
-        ui.painter().image(
-            rect(x, y, size.x, size.y),
-            Corner::Radius(0.0),
-            image,
-            rect(0.0, 0.0, 1.0, 1.0),
-            color,
-        );
+        (rect(x, y, size.x, size.y), image)
     }
 }
 
@@ -142,7 +183,7 @@ mod tests {
     #[test]
     fn every_icon_covers_its_shape() {
         for icon in [
-            NEXT, PREVIOUS, PLAY, PAUSE, SHUFFLE, REPEAT, REPEAT_ONE, LYRICS,
+            NEXT, PREVIOUS, PLAY, PAUSE, SHUFFLE, REPEAT, REPEAT_ONE, LYRICS, CONNECT,
         ] {
             let (width, height, pixels) = icon.rasterize(128);
             let inked = |columns: std::ops::Range<u32>, rows: std::ops::Range<u32>| {

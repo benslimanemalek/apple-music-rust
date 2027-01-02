@@ -152,7 +152,15 @@ mod tests {
                 state.screen = Screen::Settings;
                 state.preferences.page = Some(Page::Quality);
                 state.dark = w != 390;
-                state.services.config.lock().audio.device = None;
+                {
+                    // The outputs can be chosen with Bit-perfect on too.
+                    let mut config = state.services.config.lock();
+                    config.audio.device = None;
+                    config.audio.output_mode = match w {
+                        390 => am_config::OutputMode::Exclusive,
+                        _ => am_config::OutputMode::Shared,
+                    };
+                }
                 state.devices = devices();
             }
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -228,6 +236,8 @@ mod tests {
             services.config.lock().audio.device = Some("test-18".to_owned());
             run(&mut host, &[]);
             save(&host, w, h, "selected");
+            // The key moved the page under the menu too, where it is longer than the window.
+            run(&mut host, &[Event::Scroll(vec2(0., 2000.))]);
             let open = chooser(&host);
             run(&mut host, &open);
             selected(&host, "Virtual Speakers 18");

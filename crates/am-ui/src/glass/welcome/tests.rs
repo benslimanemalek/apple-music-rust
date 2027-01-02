@@ -9,6 +9,17 @@ use super::*;
 
 const FRAME: f64 = 1.0 / 60.0;
 
+#[test]
+fn only_windows_describes_the_windows_appearance_setting() {
+    for texts in LANGUAGES {
+        assert_eq!(theme_description(texts, true), texts.theme_text);
+        let intro = theme_description(texts, false);
+        assert!(!intro.contains("Windows"), "{}", texts.tag);
+        assert!(texts.theme_text.starts_with(intro));
+        assert!(intro.ends_with(['.', '。']), "{}", texts.tag);
+    }
+}
+
 struct Stage {
     app: GlassApp,
     messages: UnboundedReceiver<Message>,
@@ -55,7 +66,6 @@ impl Stage {
                 | Message::LoginPasswordChanged(_)
                 | Message::LoginCodeChanged(_)
                 | Message::SetAppearance(_)
-                | Message::SignInAgain
                 | Message::LoginCancelled
                 | Message::Navigate(_) => drop(self.app.app.lock().update(message)),
                 _ => {}
@@ -265,17 +275,8 @@ async fn a_language_leads_to_the_sign_in_and_its_code() {
 
 #[tokio::test]
 #[ignore = "requires a GPU"]
-async fn the_app_stays_closed_without_the_library() {
+async fn the_app_opens_when_apple_cannot_be_reached() {
     let mut stage = Stage::new(1200, 800, 1.0).await;
-    stage
-        .app
-        .app
-        .lock()
-        .services
-        .config
-        .lock()
-        .apple_music
-        .language = "it-IT".into();
     stage.sign_in();
     // While the first connection is made neither the app nor the sign-in shows,
     // not even when Apple asks to wait.
@@ -288,11 +289,12 @@ async fn the_app_stays_closed_without_the_library() {
 
     stage.app.app.lock().library_link = LibraryLink::Unreachable;
     stage.wait(1.5);
+    assert!(stage.app.welcome.let_in && !stage.app.welcome.shown);
+
+    // Refused: the sign-in closes the app again.
+    stage.app.app.lock().library_link = LibraryLink::SignInNeeded;
+    stage.wait(1.5);
     assert!(stage.app.welcome.covers);
-    stage.save("welcome-unreachable");
-    stage.click("Accedi di nuovo");
-    assert_eq!(stage.app.app.lock().library_link, LibraryLink::SignInNeeded);
-    stage.wait(0.5);
     stage.save("welcome-expired");
 
     // The new account is there: it still waits for the library.
@@ -323,7 +325,7 @@ async fn the_first_check_ends_in_the_app_or_in_the_sign_in() {
     stage.wait(0.5);
     stage.app.app.lock().library_link = LibraryLink::SignInNeeded;
     stage.step(&[]);
-    assert!(stage.app.welcome.covers && stage.app.welcome.asks_sign_in);
+    assert!(stage.app.welcome.covers);
     stage.finish();
 
     // Without an answer it does not wait forever.
@@ -345,7 +347,6 @@ async fn who_cannot_sign_in_is_offered_the_web_access() {
     stage.app.welcome.opened = true;
     stage.app.welcome.lift.value = 1.0;
     stage.app.welcome.wanted = true;
-    stage.app.welcome.asks_sign_in = true;
     stage.wait(1.0);
     let offer = "Non riesci ad accedere? Usa l’accesso web (temporaneo)";
 
@@ -500,5 +501,16 @@ async fn a_finger_opens_the_greeting_at_any_frame_rate() {
             Step::Language,
             "{per_frame} reports a frame"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_given_up_leaves_no_password() {
+    let app = preview_app(services().await);
+    let mut app = app.app.lock();
+    for given_up in [Message::LoginCancelled, Message::ConnectWeb(String::new())] {
+        app.login_password = "secret".into();
+        drop(app.update(given_up));
+        assert!(app.login_password.is_empty());
     }
 }

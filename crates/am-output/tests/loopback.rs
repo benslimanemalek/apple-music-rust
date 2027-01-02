@@ -79,8 +79,20 @@ fn record(name: &str, format: DeviceFormat, tape: Tape) -> impl Drop {
 }
 
 #[cfg(target_os = "macos")]
-fn record(name: &str, format: DeviceFormat, tape: Tape) -> cpal::Stream {
+fn record(name: &str, format: DeviceFormat, tape: Tape) -> impl Drop {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+    // CPAL 0.15 keeps a clone of a named stream in the disconnect
+    // listener. Stop capture before releasing or retuning the cable.
+    struct Stop(cpal::Stream);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let stopped = self.0.pause();
+            if !std::thread::panicking() {
+                stopped.expect("stop recording");
+            }
+        }
+    }
 
     let mut inputs = cpal::default_host().input_devices().expect("inputs");
     let input = inputs
@@ -94,10 +106,13 @@ fn record(name: &str, format: DeviceFormat, tape: Tape) -> cpal::Stream {
         "rate of the cable"
     );
     let channels = usize::from(usual.channels());
+    // The listener must not keep previous recordings alive either.
+    let tape = Arc::downgrade(&tape);
     let stream = input
         .build_input_stream(
             &usual.config(),
             move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                let Some(tape) = tape.upgrade() else { return };
                 let mut tape = tape.lock().expect("tape");
                 for frame in data.chunks_exact(channels) {
                     let whole = |x: f32| ((f64::from(x) * 8_388_608.0) as i32) << 8;
@@ -108,8 +123,9 @@ fn record(name: &str, format: DeviceFormat, tape: Tape) -> cpal::Stream {
             None,
         )
         .expect("recording");
-    stream.play().expect("recording");
-    stream
+    let recorder = Stop(stream);
+    recorder.0.play().expect("recording");
+    recorder
 }
 
 /// The Scream driver sends what the card would play to an address, in packets with the

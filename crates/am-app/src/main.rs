@@ -194,7 +194,8 @@ fn run() -> Result<()> {
     if !args.is_empty() && link.is_none() {
         attach_console();
     }
-    am_output::init_com_sta();
+    // The window and its COM objects must be dropped before the apartment.
+    let _com = am_output::init_com_sta()?;
 
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("apple-music-rust {VERSION}");
@@ -430,6 +431,7 @@ fn run() -> Result<()> {
 
     let engine_config = EngineConfig {
         mode: open_mode(&config),
+        exclusive_effects: config.audio.exclusive_effects,
         device: config.audio.device.clone(),
         buffer_frames: config.audio.buffer_frames,
         volume: config.audio.volume,
@@ -462,6 +464,8 @@ fn run() -> Result<()> {
         storefront: parking_lot::Mutex::new(storefront),
     });
 
+    #[cfg(windows)]
+    am_ui::link_handler::mark_running();
     runtime.spawn(am_ui::link_handler::receive(|link| {
         am_ui::open_from_outside(link);
     }));
@@ -512,11 +516,15 @@ fn build_key_source(
     session: &am_applemusic::SessionStore,
 ) -> Result<Arc<dyn am_applemusic::KeySource>> {
     let paths = am_config::Paths::resolve()?;
-    Ok(Arc::new(am_applemusic::FpsKeySource::new(
+    let renewal = am_cloudsync::session::PlaybackRenewal {
+        data_dir: paths.data_dir.clone(),
+    };
+    let source = am_applemusic::FpsKeySource::new(
         reqwest::Client::new(),
         session.clone(),
         paths.data_dir.join("fps_cert.der"),
-    )))
+    );
+    Ok(Arc::new(source.with_renewal(Arc::new(renewal))))
 }
 
 // -- account commands -----------------------------------------------------
@@ -701,6 +709,7 @@ async fn play_headless(
         } else {
             open_mode(config)
         },
+        exclusive_effects: config.audio.exclusive_effects,
         device: config.audio.device.clone(),
         buffer_frames: config.audio.buffer_frames,
         volume: config.audio.volume,
@@ -752,6 +761,7 @@ async fn play_headless(
                 am_audio::Event::TransportChanged(transport) => {
                     println!("transport: {transport:?}")
                 }
+                am_audio::Event::DefaultOutputChanged => println!("the default output changed"),
                 am_audio::Event::TrackEnded => println!("song ended"),
                 am_audio::Event::Mixing(since) => println!("mix: {since:?}"),
                 am_audio::Event::NextStarted { id } => println!("next song: {id}"),
@@ -943,6 +953,7 @@ async fn scan(config: &Config, store: &am_applemusic::SessionStore, term: &str) 
 async fn play_file(config: &Config, path: &str, seconds: f64) -> Result<()> {
     let engine_config = EngineConfig {
         mode: open_mode(config),
+        exclusive_effects: config.audio.exclusive_effects,
         device: config.audio.device.clone(),
         buffer_frames: config.audio.buffer_frames,
         volume: config.audio.volume,
@@ -964,7 +975,7 @@ async fn play_file(config: &Config, path: &str, seconds: f64) -> Result<()> {
         engine_for_volume.set_volume(0.1);
         println!("volume -> 0.10 a {:.1}s", flip_at);
         // Also exercise a live mode switch, which must not need a restart.
-        engine_for_volume.reconfigure(am_output::OpenMode::Shared, None);
+        engine_for_volume.reconfigure(am_output::OpenMode::Shared, false, None);
         println!("mode -> shared a {:.1}s", flip_at);
     });
     engine.set_debug(true);

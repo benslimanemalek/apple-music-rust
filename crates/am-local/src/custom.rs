@@ -1,6 +1,7 @@
 //! Tracks added or corrected by hand: every field is what the user typed, and a
 //! later scan leaves it alone.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use am_db::{CustomInfo, Db};
@@ -42,6 +43,38 @@ pub enum CustomError {
     Cover(String),
 }
 
+/// An edited file may come back with a different spelling on a case-insensitive
+/// volume. A folded name is only a candidate, never proof of a rename.
+pub(super) struct EditedPaths(HashMap<String, Option<String>>);
+
+impl EditedPaths {
+    pub(super) async fn in_folder(db: &Db, folder: &Path) -> Result<Self, am_db::DbError> {
+        let mut names = HashMap::new();
+        for path in db.edited_local_paths(folder).await? {
+            names
+                .entry(path.to_lowercase())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(path));
+        }
+        Ok(Self(names))
+    }
+
+    pub(super) fn case_change<'a>(&'a self, path: &'a Path) -> Option<(&'a str, &'a str)> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let name = path.to_str()?;
+        let old = self.0.get(&name.to_lowercase())?.as_deref()?;
+        if old == name {
+            return None;
+        }
+        // A missing or inaccessible file isn't evidence of identity. Two
+        // case-sensitive siblings also resolve to different paths.
+        let saved = Path::new(old).canonicalize().ok()?;
+        (saved == path.canonicalize().ok()?).then_some((old, name))
+    }
+}
+
 fn filled(value: &str) -> Option<String> {
     Some(value.trim().to_string()).filter(|v| !v.is_empty())
 }
@@ -49,11 +82,7 @@ fn filled(value: &str) -> Option<String> {
 /// The form of a file: what was saved before, or else what its tags say.
 pub async fn load_custom(db: &Db, audio: &Path) -> Result<CustomTrack, CustomError> {
     let key = audio.display().to_string();
-    let saved = db
-        .list_local_tracks()
-        .await?
-        .into_iter()
-        .find(|row| row.path == key);
+    let saved = db.local_track_by_path(&key).await?.map(|(row, _)| row);
     let info = db.custom_info(&key).await?.unwrap_or_default();
     let row = match saved {
         Some(row) => row,
@@ -78,6 +107,33 @@ pub async fn load_custom(db: &Db, audio: &Path) -> Result<CustomTrack, CustomErr
 /// The picture inside an audio file.
 pub fn embedded_cover(audio: &Path) -> Option<Vec<u8>> {
     am_meta::read_artwork(audio).map(|(bytes, _)| bytes)
+}
+
+/// The picture to show for an audio file: the one inside it, or else the cover
+/// kept next to it.
+pub fn cover(audio: &Path) -> Option<Vec<u8>> {
+    embedded_cover(audio).or_else(|| std::fs::read(folder_cover(audio.parent()?)?).ok())
+}
+
+fn folder_cover(folder: &Path) -> Option<PathBuf> {
+    const NAMES: [&str; 6] = [
+        "cover.jpg",
+        "cover.jpeg",
+        "cover.png",
+        "folder.jpg",
+        "folder.jpeg",
+        "folder.png",
+    ];
+    // Listed rather than guessed: some systems tell `Folder.jpg` from `folder.jpg`.
+    let files = std::fs::read_dir(folder).ok()?.flatten();
+    files
+        .filter_map(|file| {
+            let name = file.file_name().to_str()?.to_ascii_lowercase();
+            let rank = NAMES.iter().position(|known| *known == name)?;
+            Some((rank, file.path()))
+        })
+        .min()
+        .map(|(_, path)| path)
 }
 
 fn read_row(audio: &Path) -> Result<am_db::LocalTrack, CustomError> {
@@ -184,6 +240,96 @@ mod tests {
         bytes.extend(data.to_le_bytes());
         bytes.resize(bytes.len() + data as usize, 0);
         std::fs::write(path, bytes).expect("wav");
+    }
+
+    /// A FLAC file without sound, with `picture` as its front cover.
+    fn flac(path: &Path, picture: &[u8]) {
+        let mut info = vec![0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0x0a, 0xc4, 0x42, 0xf0];
+        info.resize(34, 0);
+        let mut cover = 3_u32.to_be_bytes().to_vec();
+        cover.extend(9_u32.to_be_bytes());
+        cover.extend(b"image/png");
+        cover.extend([0; 20]);
+        cover.extend((picture.len() as u32).to_be_bytes());
+        cover.extend(picture);
+        let mut bytes = b"fLaC".to_vec();
+        for (kind, block) in [(0_u8, info), (4, vec![0; 8]), (0x80 | 6, cover)] {
+            bytes.push(kind);
+            bytes.extend(&(block.len() as u32).to_be_bytes()[1..]);
+            bytes.extend(block);
+        }
+        std::fs::write(path, bytes).expect("flac");
+    }
+
+    #[test]
+    fn a_song_shows_its_own_picture_before_the_one_of_its_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (with, without) = (dir.path().join("a.flac"), dir.path().join("b.wav"));
+        flac(&with, b"inside");
+        wav(&without);
+        assert_eq!(cover(&with).as_deref(), Some(&b"inside"[..]));
+        assert_eq!(cover(&without), None);
+
+        std::fs::write(dir.path().join("folder.png"), b"second").expect("picture");
+        std::fs::write(dir.path().join("Cover.JPG"), b"first").expect("picture");
+        assert_eq!(cover(&with).as_deref(), Some(&b"inside"[..]));
+        assert_eq!(cover(&without).as_deref(), Some(&b"first"[..]));
+    }
+
+    #[tokio::test]
+    async fn a_change_of_case_keeps_edits_only_for_the_same_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let old = dir.path().join("song.wav");
+        let new = dir.path().join("SONG.wav");
+        wav(&old);
+        let db = Db::open_memory().await.expect("db");
+        let cover = dir.path().join("picture.png");
+        image::RgbaImage::new(4, 4).save(&cover).expect("cover");
+        let song = CustomTrack {
+            audio: old.clone(),
+            cover: Some(cover),
+            title: "My title".into(),
+            comment: "First take".into(),
+            ..Default::default()
+        };
+        let id = save_custom(&db, &dir.path().join("covers"), &song)
+            .await
+            .expect("save");
+        let artwork = db.custom_covers().await.unwrap()[&old.display().to_string()].clone();
+        // Use the volume's actual case rules, including case-sensitive folders on Windows.
+        let same = new.try_exists().unwrap();
+        let edited = if same {
+            let temp = dir.path().join("moving");
+            std::fs::rename(&old, &temp).unwrap();
+            std::fs::rename(&temp, &new).unwrap();
+            &new
+        } else {
+            wav(&new);
+            &old
+        };
+
+        for _ in 0..2 {
+            crate::scan_folder(&db, dir.path(), &crate::ScanConfig::default())
+                .await
+                .expect("scan");
+            let saved = db.local_track(id).await.unwrap().expect("original ID");
+            assert_eq!(saved.path, edited.display().to_string());
+            assert_eq!(saved.title, "My title");
+            assert_eq!(
+                load_custom(&db, edited).await.unwrap().comment,
+                "First take"
+            );
+            let covers = db.custom_covers().await.unwrap();
+            assert_eq!(covers.len(), 1);
+            assert_eq!(covers[&saved.path], artwork);
+            assert_eq!(
+                db.local_track_count().await.unwrap(),
+                if same { 1 } else { 2 }
+            );
+            if !same {
+                assert_ne!(load_custom(&db, &new).await.unwrap().title, "My title");
+            }
+        }
     }
 
     #[tokio::test]

@@ -194,6 +194,9 @@ impl Shape {
         /// Encoders add a few hundredths of a second.
         const FARTHEST: f64 = 0.12;
         let (other, _) = onsets(&piece.samples, piece.rate, &mut Vec::new());
+        if !other.iter().any(|&rise| rise > 0.0) {
+            return 0.0;
+        }
         let rate = piece.rate / HOP as f64;
         let likeness = |shift: f64| {
             let pairs = other.iter().enumerate().map(|(index, value)| {
@@ -206,9 +209,16 @@ impl Shape {
         for (reach, count) in [(FARTHEST, 60), (0.003, 12)] {
             let center = best;
             let tried = (-count..=count).map(|i| center + reach * f64::from(i) / f64::from(count));
+            // Equal matches give no reason to move a cue farther away.
+            // The fine search must stay inside the original window too.
             best = tried
+                .filter(|shift| shift.abs() <= FARTHEST)
                 .map(|shift| (shift, likeness(shift)))
-                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .filter(|(_, score)| score.is_finite())
+                .max_by(|a, b| {
+                    a.1.total_cmp(&b.1)
+                        .then_with(|| b.0.abs().total_cmp(&a.0.abs()))
+                })
                 .map_or(center, |found| found.0);
         }
         best
@@ -869,6 +879,20 @@ mod tests {
             let best = near.max_by(|a, b| bars[*a].seam.total_cmp(&bars[*b].seam));
             assert_eq!(best, Some(index));
         }
+    }
+
+    #[test]
+    fn absent_or_ambiguous_onsets_do_not_shift_the_song() {
+        let silent = small(&[0.0; 8192], 22_050);
+        let mut found = shape(&silent);
+        assert_eq!(found.shift_of(&silent, 0.0), 0.0);
+
+        let mut clicks = [0.0; 8192];
+        clicks[2048] = 1.0;
+        let piece = small(&clicks, 22_050);
+        assert_eq!(found.shift_of(&piece, 0.0), 0.0);
+        found.onsets = vec![1.0; 600];
+        assert_eq!(found.shift_of(&piece, 1.0), 0.0);
     }
 
     #[test]
